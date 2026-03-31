@@ -1,0 +1,281 @@
+# Azure DevOps Pipeline Template for Multi-Agent Quality Gate
+# Place this in central pipeline repo: pipelines/template.yml
+# App repos reference this template with: extends: { template: 'pipelines/template.yml@central-repo' }
+
+trigger:
+  - main
+  - develop
+  - feature/*
+
+pr:
+  - main
+  - develop
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  pythonVersion: '3.10'
+  orchestratorRepo: 'https://dev.azure.com/$(System.CollectionUri)_git/ado-devops-pipelines'
+  orchestratorBranch: 'main'
+
+stages:
+  # ============================================================================
+  # STAGE 1: QUICK SCAN (PR - Runs for Pull Requests)
+  # ============================================================================
+  - stage: PRGate
+    displayName: 'PR Quality Gate (Fast Scan)'
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+    jobs:
+      - job: CheckoutOrchestrator
+        displayName: 'Checkout Orchestrator'
+        steps:
+          - checkout: self
+            path: 's/app'
+            fetchDepth: 0
+
+          - script: |
+              git clone $(orchestratorRepo) $(Build.ArtifactStagingDirectory)/orchestrator --branch $(orchestratorBranch)
+            displayName: 'Clone Orchestrator Repo'
+
+          - publish: $(Build.ArtifactStagingDirectory)/orchestrator
+            artifact: 'orchestrator'
+
+      - job: RunMultiAgentScan
+        displayName: 'Run Multi-Agent Quality Gate'
+        dependsOn: CheckoutOrchestrator
+        variables:
+          ADO_ORG: '$(System.CollectionUri)'
+          ADO_PROJECT: '$(System.TeamProject)'
+          ADO_PAT: '$(ADO_PAT_TOKEN)' # Store this in ADO Variable Group
+          ADO_PR_ID: '$(System.PullRequest.PullRequestId)'
+          ADO_REPO: '$(Build.Repository.Name)'
+          AGENT_MODE: 'scan-pr'
+          SCAN_TIMEOUT: '600'
+          TEST_MIN_COVERAGE: '75'
+          RISK_THRESHOLD: 'high'
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '$(pythonVersion)'
+            displayName: 'Use Python $(pythonVersion)'
+
+          - task: DownloadBuildArtifacts@0
+            inputs:
+              artifactName: 'orchestrator'
+              downloadPath: '$(Pipeline.Workspace)'
+
+          - script: |
+              cd $(Pipeline.Workspace)/orchestrator
+              python -m venv venv
+              source venv/bin/activate
+              pip install -r requirements.txt
+            displayName: 'Setup Python Environment'
+
+          - script: |
+              cd $(Pipeline.Workspace)/orchestrator
+              source venv/bin/activate
+              export PYTHONPATH=$(Pipeline.Workspace)/orchestrator:$PYTHONPATH
+              
+              python agents/orchestrator.py \
+                --mode=pr-scan \
+                --repo=$(ADO_REPO) \
+                --pr-id=$(ADO_PR_ID) \
+                --output=scan-results.json
+            displayName: 'Execute Multi-Agent Quality Gate'
+            env:
+              ADO_ORG: $(ADO_ORG)
+              ADO_PROJECT: $(ADO_PROJECT)
+              ADO_PAT: $(ADO_PAT)
+
+          - task: PublishBuildArtifacts@1
+            inputs:
+              PathtoPublish: '$(Pipeline.Workspace)/orchestrator/scan-results.json'
+              ArtifactName: 'scan-results'
+              publishLocation: 'Container'
+            displayName: 'Publish Scan Results'
+            condition: always()
+
+          - script: |
+              cd $(Pipeline.Workspace)/orchestrator
+              source venv/bin/activate
+              
+              # Parse results and fail if BLOCK recommendation
+              RECOMMENDATION=$(jq -r '.risk_assessment.recommendation' scan-results.json)
+              echo "Risk Assessment: $RECOMMENDATION"
+              
+              if [ "$RECOMMENDATION" = "block" ]; then
+                echo "##vso[task.logissue type=error]Deployment blocked by Risk Scorer. Critical issues found."
+                exit 1
+              fi
+            displayName: 'Check Risk Assessment'
+
+  # ============================================================================
+  # STAGE 2: DEEP SCAN (Main/Nightly - Comprehensive Analysis)
+  # ============================================================================
+  - stage: MainGate
+    displayName: 'Main Branch Quality Gate (Deep Scan)'
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: FullSecurityScan
+        displayName: 'Full Security & Quality Scan'
+        steps:
+          - checkout: self
+            fetchDepth: 0
+
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '$(pythonVersion)'
+
+          - script: |
+              git clone $(orchestratorRepo) orchestrator --branch $(orchestratorBranch)
+            displayName: 'Clone Orchestrator'
+
+          - script: |
+              cd orchestrator
+              python -m venv venv
+              source venv/bin/activate
+              pip install -r requirements.txt
+            displayName: 'Setup Environment'
+
+          - script: |
+              cd orchestrator
+              source venv/bin/activate
+              export PYTHONPATH=$PWD:$PYTHONPATH
+              
+              python agents/orchestrator.py \
+                --mode=full-scan \
+                --repo=$(Build.Repository.Name) \
+                --branch=$(Build.SourceBranch) \
+                --output=deep-scan-results.json
+            displayName: 'Execute Deep Scan'
+            env:
+              ADO_ORG: $(System.CollectionUri)
+              ADO_PROJECT: $(System.TeamProject)
+              ADO_PAT: $(ADO_PAT_TOKEN)
+
+          - script: |
+              cd orchestrator
+              # Generate HTML report
+              python -c "
+              import json
+              with open('deep-scan-results.json') as f:
+                  results = json.load(f)
+              # Create report (simplified)
+              print('Deep Scan Complete')
+              print(f\"Critical: {results['metrics_summary']['scan_findings']['critical']}\")
+              print(f\"High: {results['metrics_summary']['scan_findings']['high']}\")
+              "
+            displayName: 'Generate Report'
+
+          - task: PublishBuildArtifacts@1
+            inputs:
+              PathtoPublish: 'orchestrator/deep-scan-results.json'
+              ArtifactName: 'deep-scan-results'
+            condition: always()
+
+  # ============================================================================
+  # STAGE 3: RELEASE GATE (Approval Before Production Deploy)
+  # ============================================================================
+  - stage: ReleaseGate
+    displayName: 'Release Approval Gate'
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - job: PostApprovalGate
+        displayName: 'Post Approval Checklist'
+        steps:
+          - checkout: self
+
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '$(pythonVersion)'
+
+          - script: |
+              git clone $(orchestratorRepo) orchestrator --branch $(orchestratorBranch)
+            displayName: 'Clone Orchestrator'
+
+          - script: |
+              cd orchestrator
+              python -m venv venv
+              source venv/bin/activate
+              pip install -r requirements.txt
+            displayName: 'Setup'
+
+          - script: |
+              cd orchestrator
+              source venv/bin/activate
+              export PYTHONPATH=$PWD:$PYTHONPATH
+              
+              python agents/orchestrator.py \
+                --mode=approval-gate \
+                --repo=$(Build.Repository.Name) \
+                --branch=$(Build.SourceBranch) \
+                --output=approval-gate.json
+            displayName: 'Generate Approval Gate'
+            env:
+              ADO_ORG: $(System.CollectionUri)
+              ADO_PROJECT: $(System.TeamProject)
+              ADO_PAT: $(ADO_PAT_TOKEN)
+
+          - script: |
+              # Extract approval status
+              cd orchestrator
+              DEPLOYMENT_READY=$(jq -r '.approval_checklist.deployment_ready' approval-gate.json)
+              echo "Deployment Ready: $DEPLOYMENT_READY"
+              
+              if [ "$DEPLOYMENT_READY" = "false" ]; then
+                echo "##vso[task.logissue type=warning]Awaiting required approvals before deployment"
+              fi
+            displayName: 'Check Approval Status'
+
+      - job: ApprovalCheckpoint
+        displayName: 'Manual Approval Checkpoint'
+        pool: server
+        timeoutInMinutes: 1440 # 24 hours
+        steps:
+          - task: ManualValidation@0
+            inputs:
+              notifyUsers: 'security-team@company.com,qa-team@company.com'
+              instructions: 'Review scan results and risk assessment. Approve to proceed with production deployment.'
+            displayName: 'Require Manual Approval'
+
+  # ============================================================================
+  # STAGE 4: DEPLOY (Only after approval)
+  # ============================================================================
+  - stage: Deploy
+    displayName: 'Deploy to Production'
+    condition: succeeded()
+    dependsOn: ReleaseGate
+    jobs:
+      - deployment: DeployApp
+        displayName: 'Deploy Application'
+        environment: 'production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - script: |
+                    echo "Deploying to production with approved changes..."
+                    # Your deployment steps here
+                  displayName: 'Run Deployment'
+
+                - script: |
+                    git clone $(orchestratorRepo) orchestrator --branch $(orchestratorBranch)
+                    cd orchestrator
+                    python -m venv venv
+                    source venv/bin/activate
+                    pip install -r requirements.txt
+                    
+                    export PYTHONPATH=$PWD:$PYTHONPATH
+                    python agents/orchestrator.py \
+                      --mode=log-deployment \
+                      --repo=$(Build.Repository.Name) \
+                      --deployment-id=$(Release.ReleaseId) \
+                      --status=success
+                  displayName: 'Log Deployment Audit Trail'
+                  env:
+                    ADO_ORG: $(System.CollectionUri)
+                    ADO_PROJECT: $(System.TeamProject)
+                    ADO_PAT: $(ADO_PAT_TOKEN)

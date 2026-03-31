@@ -1,0 +1,107 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "intelliguard-360"
+version = "2.0.0"
+description = "IntelliGuard 360 - Multi-Agent Security Scanning Platform for Azure DevOps"
+readme = "readme.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [
+    { name = "DevSecOps Team", email = "devsecops@company.com" }
+]
+keywords = ["security", "devsecops", "multi-agent", "azure-devops", "ai"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+    "Topic :: Software Development :: Quality Assurance",
+]
+
+dependencies = [
+    # Microsoft Agent Framework (MAF) - Use latest stable versions
+    "agent-framework-core>=1.0.0rc5",
+    "agent-framework-azure-ai>=1.0.0rc3",
+    "agent-framework-orchestrations>=1.0.0b260319",
+    
+    # Azure AI & Identity
+    "azure-ai-inference>=1.0.0b1",
+    "azure-identity>=1.15.0",
+    "openai>=1.50.0",
+    
+    # Azure Services
+    "azure-devops>=7.1.0b4",
+    "azure-keyvault-secrets>=4.4.0",
+    "azure-storage-blob>=12.19.0",
+    
+    # Observability & Tracing
+    "azure-monitor-opentelemetry>=1.0.0",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.26.0",
+    "opentelemetry-api>=1.20.0",
+    "opentelemetry-sdk>=1.20.0",
+    "opentelemetry-semantic-conventions-ai>=0.1.0",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.20.0",
+    
+    # HTTP & API
+    "aiohttp>=3.9.0",
+    "requests>=2.31.0",
+    "fastapi>=0.104.0",
+    "uvicorn[standard]>=0.24.0",
+    "pydantic>=2.5.0",
+    "pydantic-settings>=2.0.0",
+    
+    # Utilities
+    "python-dotenv>=1.0.0",
+    "pyyaml>=6.0.1",
+    "jinja2>=3.1.2",
+    "loguru>=0.7.2",
+    "tenacity>=8.2.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.3",
+    "pytest-cov>=4.1.0",
+    "pytest-asyncio>=0.21.1",
+    "black>=23.12.0",
+    "pylint>=3.0.3",
+    "flake8>=6.1.0",
+    "debugpy>=1.8.0",
+    "agent-dev-cli",
+]
+
+security = [
+    "semgrep>=1.45.0",
+    "bandit>=1.7.5",
+    "safety>=2.3.5",
+]
+
+[project.scripts]
+intelliguard = "intelliguard_agents.main:main"
+intelliguard-server = "run_server:main"
+
+[project.urls]
+Homepage = "https://github.com/company/intelliguard-360"
+Documentation = "https://github.com/company/intelliguard-360/docs"
+
+[tool.hatch.build.targets.wheel]
+packages = ["intelliguard_agents", "devui", "services", "tools", "config"]
+
+[tool.black]
+line-length = 120
+target-version = ['py310', 'py311', 'py312', 'py313']
+
+[tool.pylint.messages_control]
+disable = ["C0114", "C0115", "C0116"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
