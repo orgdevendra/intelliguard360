@@ -224,8 +224,8 @@ async def compliance_check(
     try:
         checker = get_compliance_checker()
         scanner = get_scanner()
-        scan_result = await scanner.scan_code(files, scan_types=["sast", "secrets"])
-        compliance = checker.check_compliance(files, scan_result.findings)
+        _ = await scanner.scan_code(files, scan_types=["sast", "secrets"])
+        compliance = await checker.check_compliance(files, standards=frameworks)
         return json.dumps({
             "status": "success",
             "frameworks_checked": frameworks,
@@ -245,21 +245,36 @@ async def fetch_repo_files(
     Fetch source code files from an Azure DevOps repository.
     Requires ADO_PAT_TOKEN environment variable.
     """
-    from intelliguard_agents.services.ado_service import create_ado_service_from_url
-    import asyncio
+    from intelliguard_agents.services.ado_service import ADOService, ADOConfig, parse_ado_url
     pat_token = os.getenv("ADO_PAT_TOKEN", "")
     if not pat_token:
         return json.dumps({"status": "failed", "error": "ADO_PAT_TOKEN not set"})
+    ado_service = None
     try:
-        # Await if async, unpack tuple
-        result = create_ado_service_from_url(repo_url, pat_token)
-        if asyncio.iscoroutine(result):
-            result = await result
-        ado_service, _project, _repo = result
-        files = await ado_service.fetch_all_files(branch=branch)
+        org, project, repo_name = parse_ado_url(repo_url)
+        if not org or not repo_name:
+            return json.dumps({
+                "status": "failed",
+                "error": "Invalid Azure DevOps URL. Expected format: https://dev.azure.com/org/project/_git/repo",
+            })
+
+        config = ADOConfig(
+            organization=org,
+            project=project,
+            pat_token=pat_token,
+        )
+        ado_service = ADOService(config)
+        file_contents = await ado_service.fetch_files_for_scan(
+            repo_name=repo_name,
+            branch=branch,
+            project=project,
+        )
+        files = {path: fc.content for path, fc in file_contents.items()}
         return json.dumps({
             "status": "success",
             "repo_url": repo_url,
+            "repo_name": repo_name,
+            "project": project,
             "branch": branch,
             "files_fetched": len(files),
             "file_paths": list(files.keys())[:50],
@@ -268,6 +283,9 @@ async def fetch_repo_files(
     except Exception as e:
         logger.error(f"Failed to fetch repo: {e}")
         return json.dumps({"status": "failed", "error": str(e)})
+    finally:
+        if ado_service is not None:
+            await ado_service.close()
 
 
 @tool(approval_mode="never_require")
@@ -518,6 +536,179 @@ async def run_workflow(prompt: str) -> str:
     except Exception as e:
         logger.error(f"[run_workflow] Exception: {e}")
         raise
+
+
+async def run_backend_scan_solution(
+    repo_url: str,
+    branch: str = "main",
+    pr_id: Optional[int] = None,
+    pat_token: Optional[str] = None,
+) -> dict:
+    """
+    Deterministic backend scan path used when agent tool parsing is unreliable.
+    Returns a fully structured report with detailed explanation sections.
+    """
+    from dataclasses import asdict
+    from intelliguard_agents.services.ado_service import ADOService, ADOConfig, parse_ado_url
+    from intelliguard_agents.services.code_scanner import (
+        get_scanner,
+        get_compliance_checker,
+        get_test_generator,
+    )
+    from intelliguard_agents.agentic_tools import analyze_findings as analyze_findings_tool
+
+    org, project, repo_name = parse_ado_url(repo_url)
+    if not org or not repo_name:
+        return {
+            "repo_name": repo_url,
+            "scan_id": "backend-scan-invalid-url",
+            "files_scanned": 0,
+            "findings": [],
+            "summary": {"critical": 0, "high": 0, "medium": 0, "low": 0, "informational": 0},
+            "risk_score": 0,
+            "risk_level": "LOW",
+            "compliance": {"soc2": "not assessed", "hipaa": "not assessed", "pci": "not assessed", "gdpr": "not assessed"},
+            "test_suggestions": [],
+            "recommendations": ["Invalid Azure DevOps URL format. Expected https://dev.azure.com/org/project/_git/repo"],
+            "deployment_decision": "BLOCK",
+            "explanation": {
+                "executive_summary": "Repository URL parsing failed; scan was not executed.",
+                "risk_analysis": "Risk cannot be assessed without repository access.",
+                "remediation_plan": ["Fix repository URL and rerun scan."],
+            },
+        }
+
+    config = ADOConfig(
+        organization=org,
+        project=project,
+        pat_token=pat_token or os.getenv("ADO_PAT_TOKEN", ""),
+    )
+    ado = ADOService(config)
+    try:
+        if pr_id:
+            pr_info, file_contents = await ado.fetch_pr_files_for_scan(repo_name, pr_id, project)
+            if not pr_info:
+                files = {}
+            else:
+                files = {path: fc.content for path, fc in file_contents.items()}
+        else:
+            file_contents = await ado.fetch_files_for_scan(repo_name, branch=branch, project=project)
+            files = {path: fc.content for path, fc in file_contents.items()}
+    finally:
+        await ado.close()
+
+    if not files:
+        return {
+            "repo_name": repo_name,
+            "scan_id": "backend-scan-no-files",
+            "files_scanned": 0,
+            "findings": [],
+            "summary": {"critical": 0, "high": 0, "medium": 0, "low": 0, "informational": 0},
+            "risk_score": 0,
+            "risk_level": "LOW",
+            "compliance": {"soc2": "not assessed", "hipaa": "not assessed", "pci": "not assessed", "gdpr": "not assessed"},
+            "test_suggestions": [],
+            "recommendations": ["Repository fetch returned no files. Check PAT permissions and branch name."],
+            "deployment_decision": "WARN",
+            "explanation": {
+                "executive_summary": "Repository access succeeded but no scannable files were returned.",
+                "risk_analysis": "No static findings available due to empty input.",
+                "remediation_plan": ["Verify branch exists.", "Verify PAT has Code Read permissions.", "Confirm repository path and project."],
+            },
+        }
+
+    scanner = get_scanner()
+    scan_result = await scanner.scan_code(files, scan_types=["sast", "secrets", "iac"])
+    findings = [asdict(f) for f in scan_result.findings]
+
+    compliance_checker = get_compliance_checker()
+    compliance = await compliance_checker.check_compliance(files, standards=["soc2", "hipaa", "pci", "gdpr"])
+
+    test_generator = get_test_generator()
+    test_suggestions = await test_generator.analyze_and_suggest_tests(files)
+
+    critical = scan_result.critical_count
+    high = scan_result.high_count
+    medium = scan_result.medium_count
+    low = scan_result.low_count
+    risk_score = min(100, critical * 25 + high * 10 + medium * 5 + low)
+    risk_level = "CRITICAL" if risk_score >= 70 else "HIGH" if risk_score >= 50 else "MEDIUM" if risk_score >= 25 else "LOW"
+    deployment_decision = "BLOCK" if (critical + high) > 0 else "WARN" if medium > 0 else "PASS"
+
+    ai_json = await analyze_findings_tool(findings=findings, repo_name=repo_name)
+    try:
+        ai_analysis = json.loads(ai_json)
+    except Exception:
+        ai_analysis = {"recommendation": "AI analysis unavailable for this run.", "pipeline_gate": "warn"}
+
+    top_findings = sorted(
+        findings,
+        key=lambda f: {"critical": 4, "high": 3, "medium": 2, "low": 1}.get(str(f.get("severity", "low")).lower(), 0),
+        reverse=True,
+    )[:10]
+    detailed_findings = [
+        {
+            "title": f.get("message", "Security finding"),
+            "severity": f.get("severity", "low"),
+            "location": f"{f.get('file', 'unknown')}:{f.get('line', 0)}",
+            "why_it_matters": f"Category={f.get('category', 'unknown')} may expose application risk if left unresolved.",
+            "recommended_fix": f.get("fix_suggestion") or "Apply secure coding remediation and add regression tests.",
+        }
+        for f in top_findings
+    ]
+
+    summary = {
+        "critical": critical,
+        "high": high,
+        "medium": medium,
+        "low": low,
+        "informational": 0,
+        "total_findings": len(findings),
+    }
+
+    recommendations = []
+    if isinstance(ai_analysis.get("recommendation"), str):
+        recommendations.append(ai_analysis["recommendation"])
+    recommendations.extend([
+        "Prioritize critical/high issues first, then medium findings by attack surface.",
+        "Add CI enforcement to block deployments on BLOCK gate decisions.",
+        "Track remediation completion with owner and due date per finding.",
+    ])
+
+    return {
+        "repo_name": repo_name,
+        "scan_id": scan_result.scan_id or "backend-scan",
+        "files_scanned": len(files),
+        "findings": findings,
+        "summary": summary,
+        "risk_score": risk_score,
+        "risk_level": risk_level,
+        "compliance": compliance.get("framework_status", compliance),
+        "test_suggestions": test_suggestions.get("test_suggestions", []),
+        "recommendations": recommendations,
+        "deployment_decision": deployment_decision,
+        "ai_analysis": ai_analysis,
+        "explanation": {
+            "executive_summary": (
+                f"Scanned {len(files)} files and detected {len(findings)} findings. "
+                f"Risk level is {risk_level} with deployment decision {deployment_decision}."
+            ),
+            "risk_analysis": (
+                f"Severity distribution -> critical: {critical}, high: {high}, medium: {medium}, low: {low}. "
+                "Risk score weights critical and high findings more heavily to reflect exploitability."
+            ),
+            "compliance_analysis": (
+                "Compliance status is derived from framework checks (SOC2, HIPAA, PCI, GDPR) "
+                "against observed code patterns and security control indicators."
+            ),
+            "detailed_findings": detailed_findings,
+            "remediation_plan": [
+                "Fix critical/high findings immediately and rerun scan.",
+                "Implement unit/integration tests for fixed modules.",
+                "Enable continuous scan gating in CI/CD to prevent regressions.",
+            ],
+        },
+    }
 
 
 async def main():

@@ -736,6 +736,12 @@ class ComplianceChecker:
             "score": 100,
             "violations": [],
             "recommendations": [],
+            "framework_status": {
+                "gdpr": "not_assessed",
+                "soc2": "not_assessed",
+                "pci": "not_assessed",
+                "hipaa": "not_assessed",
+            },
         }
         
         for file_path, content in files.items():
@@ -750,6 +756,7 @@ class ComplianceChecker:
                             "message": f"Potential {data_type} handling detected - ensure GDPR compliance",
                             "severity": "medium",
                         })
+                        results["framework_status"]["gdpr"] = "violations_detected"
             
             # SOC2 checks
             if "soc2" in standards:
@@ -761,6 +768,13 @@ class ComplianceChecker:
                             "check": check,
                             "message": message,
                         })
+                        if results["framework_status"]["soc2"] == "not_assessed":
+                            results["framework_status"]["soc2"] = "recommendations"
+        
+        # Mark frameworks as clean where we looked but found nothing
+        for fw in standards:
+            if results["framework_status"].get(fw) == "not_assessed":
+                results["framework_status"][fw] = "clean"
         
         # Calculate score
         violation_count = len(results["violations"])

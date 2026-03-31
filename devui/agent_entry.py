@@ -36,6 +36,13 @@ AZURE_API_KEY = os.getenv("AZURE_API_KEY", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
 
+def _safe_print(text: str) -> None:
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(text.encode("ascii", errors="replace").decode("ascii"))
+
+
 
 # ==========================================================================
 # TOOL DEFINITIONS (standalone functions)
@@ -57,8 +64,16 @@ async def scan_repository_impl(
         if not pat_token:
             return json.dumps({"error": "ADO_PAT_TOKEN not configured", "status": "failed"})
         
-        ado_service = create_ado_service_from_url(repo_url, pat_token)
-        files = await ado_service.fetch_all_files(branch=branch)
+        ado_service, project, repo_name = await create_ado_service_from_url(repo_url, pat_token)
+        try:
+            file_contents = await ado_service.fetch_files_for_scan(
+                repo_name=repo_name,
+                branch=branch,
+                project=project,
+            )
+            files = {path: fc.content for path, fc in file_contents.items()}
+        finally:
+            await ado_service.close()
         
         scanner = get_scanner()
         scan_result = await scanner.scan_code(files, scan_types)
@@ -66,7 +81,7 @@ async def scan_repository_impl(
         compliance = {}
         if "compliance" in scan_types:
             checker = get_compliance_checker()
-            compliance = checker.check_compliance(files, scan_result.findings)
+            compliance = await checker.check_compliance(files)
         
         result = {
             "status": "success",
@@ -149,7 +164,7 @@ def create_intelliguard_agent():
                 deployment_name=AZURE_OPENAI_DEPLOYMENT,
                 api_key=AZURE_API_KEY,
             )
-            print(f"✅ Using Azure OpenAI ResponsesClient with deployment: {AZURE_OPENAI_DEPLOYMENT}")
+            _safe_print(f"Using Azure OpenAI ResponsesClient with deployment: {AZURE_OPENAI_DEPLOYMENT}")
         except ImportError:
             # Fall back to FoundryChatClient if AzureOpenAIResponsesClient not available
             try:
@@ -160,7 +175,7 @@ def create_intelliguard_agent():
                     model=AZURE_OPENAI_DEPLOYMENT,
                     api_key=AZURE_API_KEY,
                 )
-                print(f"✅ Using FoundryChatClient with model: {AZURE_OPENAI_DEPLOYMENT}")
+                _safe_print(f"Using FoundryChatClient with model: {AZURE_OPENAI_DEPLOYMENT}")
             except ImportError:
                 pass
     
@@ -169,7 +184,7 @@ def create_intelliguard_agent():
         try:
             from agent_framework.openai import OpenAIResponsesClient
             client = OpenAIResponsesClient()
-            print("✅ Using OpenAI ResponsesClient")
+            _safe_print("Using OpenAI ResponsesClient")
         except ImportError:
             pass
     

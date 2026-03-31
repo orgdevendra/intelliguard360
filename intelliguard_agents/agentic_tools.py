@@ -233,7 +233,7 @@ async def compliance_check(
         scanner = get_scanner()
         scan_result = await scanner.scan_code(files, scan_types=["sast", "secrets"])
         
-        compliance = checker.check_compliance(files, scan_result.findings)
+        compliance = await checker.check_compliance(files, standards=frameworks)
         
         return json.dumps({
             "status": "success",
@@ -321,6 +321,36 @@ async def analyze_findings(
     affected_files = list(set(f.get("file", "") for f in findings))
     categories = list(set(f.get("category", "") for f in findings))
     
+    # Decide pipeline gate based on severity
+    if len(critical_high) > 0:
+        gate = "block"
+    elif len(medium_low) > 0:
+        gate = "warn"
+    else:
+        gate = "approve"
+
+    # If there are no findings at all, still return a useful advisory
+    if len(findings) == 0:
+        analysis = {
+            "status": "success",
+            "repository": repo_name,
+            "total_findings": 0,
+            "priority_breakdown": {
+                "critical_high": 0,
+                "medium_low": 0,
+            },
+            "affected_files": [],
+            "issue_categories": [],
+            "priority_findings": [],
+            "pipeline_gate": gate,
+            "recommendation": (
+                "No high-confidence findings were detected with the current rules and tooling. "
+                "Consider running deeper SAST/secret/IaC scanners in CI and regularly reviewing "
+                "compliance posture (GDPR, SOC2, HIPAA, PCI)."
+            ),
+        }
+        return json.dumps(analysis, indent=2)
+
     analysis = {
         "status": "success",
         "repository": repo_name,
@@ -332,6 +362,7 @@ async def analyze_findings(
         "affected_files": affected_files[:20],
         "issue_categories": categories,
         "priority_findings": critical_high[:10],
+        "pipeline_gate": gate,
         "recommendation": (
             f"Focus on {len(critical_high)} critical/high severity issues first. "
             f"These affect {len(affected_files)} files across categories: {', '.join(categories)}."

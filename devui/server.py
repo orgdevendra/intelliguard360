@@ -33,33 +33,41 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _safe_print(text: str = "") -> None:
+    """Print safely across Windows console encodings."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(text.encode("ascii", errors="replace").decode("ascii"))
+
+
 def print_banner(host: str, port: int):
     """Print startup banner with available features."""
-    print("=" * 70)
-    print("🛡️  IntelliGuard 360 - Agent Inspector DevUI")
-    print("=" * 70)
-    print(f"")
-    print(f"  📍 DevUI URL:     http://{host}:{port}")
-    print(f"  📍 Health Check:  http://{host}:{port}/health")
-    print(f"")
-    print("=" * 70)
-    print("")
-    print("  🤖 Agent: IntelliGuard360SecurityAnalyst")
-    print("")
-    print("  🔧 Available Tools:")
-    print("     • scan_repository    - Full repository security scan")
-    print("     • analyze_findings   - AI-powered finding analysis")
-    print("     • check_compliance   - Compliance policy verification")
-    print("     • get_agent_status   - Agent health and capabilities")
-    print("")
-    print("  📊 Features:")
-    print("     • Interactive agent testing")
-    print("     • OpenTelemetry trace visualization")
-    print("     • LLM call inspection")
-    print("     • Tool execution monitoring")
-    print("")
-    print("=" * 70)
-    print("")
+    _safe_print("=" * 70)
+    _safe_print("IntelliGuard 360 - Agent Inspector DevUI")
+    _safe_print("=" * 70)
+    _safe_print("")
+    _safe_print(f"  DevUI URL:     http://{host}:{port}")
+    _safe_print(f"  Health Check:  http://{host}:{port}/health")
+    _safe_print("")
+    _safe_print("=" * 70)
+    _safe_print("")
+    _safe_print("  Agent: IntelliGuard360SecurityAnalyst")
+    _safe_print("")
+    _safe_print("  Available Tools:")
+    _safe_print("     - scan_repository    : Full repository security scan")
+    _safe_print("     - analyze_findings   : AI-powered finding analysis")
+    _safe_print("     - check_compliance   : Compliance policy verification")
+    _safe_print("     - get_agent_status   : Agent health and capabilities")
+    _safe_print("")
+    _safe_print("  Features:")
+    _safe_print("     - Interactive agent testing")
+    _safe_print("     - OpenTelemetry trace visualization")
+    _safe_print("     - LLM call inspection")
+    _safe_print("     - Tool execution monitoring")
+    _safe_print("")
+    _safe_print("=" * 70)
+    _safe_print("")
 
 
 def main():
@@ -83,11 +91,11 @@ Examples:
     args = parser.parse_args()
     
     print_banner(args.host, args.port)
-    print(">>> Loading agent framework...")
+    _safe_print(">>> Loading agent framework...")
     
     # If user requests fallback mode explicitly
     if args.fallback:
-        print(">>> Using fallback server (requested)")
+        _safe_print(">>> Using fallback server (requested)")
         run_fallback_server(args.host, args.port)
         return
     
@@ -101,13 +109,13 @@ Examples:
             devui_module = importlib.import_module("agent_framework.devui")
             serve = getattr(devui_module, "serve", None)
         except Exception as devui_err:
-            print(f"⚠️  DevUI import warning: {devui_err}")
+            _safe_print(f"WARNING: DevUI import warning: {devui_err}")
             serve = None
         
         if serve is None:
-            print("⚠️  WARNING: agent_framework.devui not available")
-            print("   Using fallback test server...")
-            print("")
+            _safe_print("WARNING: agent_framework.devui not available")
+            _safe_print("   Using fallback test server...")
+            _safe_print("")
             run_fallback_server(args.host, args.port)
             return
         
@@ -116,9 +124,9 @@ Examples:
         
         agent = create_intelliguard_agent()
         
-        print(">>> Agent loaded successfully!")
-        print(f">>> Starting DevUI server on http://{args.host}:{args.port}")
-        print("")
+        _safe_print(">>> Agent loaded successfully!")
+        _safe_print(f">>> Starting DevUI server on http://{args.host}:{args.port}")
+        _safe_print("")
         
         # Start the DevUI server
         serve(
@@ -132,11 +140,11 @@ Examples:
         )
         
     except Exception as e:
-        print(f"❌ ERROR: Failed to start DevUI server: {e}")
+        _safe_print(f"ERROR: Failed to start DevUI server: {e}")
         import traceback
         traceback.print_exc()
-        print("")
-        print("Trying fallback server...")
+        _safe_print("")
+        _safe_print("Trying fallback server...")
         run_fallback_server(args.host, args.port)
 
 
